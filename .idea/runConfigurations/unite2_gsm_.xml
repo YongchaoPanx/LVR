@@ -1,0 +1,26 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="unite2(gsm)" type="PythonConfigurationType" factoryName="Python">
+    <module name="UniTE" />
+    <option name="ENV_FILES" value="" />
+    <option name="INTERPRETER_OPTIONS" value="" />
+    <option name="PARENT_ENVS" value="true" />
+    <envs>
+      <env name="PYTHONUNBUFFERED" value="1" />
+    </envs>
+    <option name="SDK_HOME" value="" />
+    <option name="SDK_NAME" value="UniTEn" />
+    <option name="WORKING_DIRECTORY" value="" />
+    <option name="IS_MODULE_SDK" value="false" />
+    <option name="ADD_CONTENT_ROOTS" value="true" />
+    <option name="ADD_SOURCE_ROOTS" value="true" />
+    <EXTENSION ID="PythonCoverageRunConfigurationExtension" runner="coverage.py" />
+    <option name="SCRIPT_NAME" value="$PROJECT_DIR$/unite2.py" />
+    <option name="PARAMETERS" value="--test_set &quot;datasets/GSM/test.cleand.jsonl&quot; --prompts &quot;datasets/GSM/gsm_prompt.txt&quot; --model_path1 &quot;Qwen/Qwen2-7B-Instruct&quot; --model_path2 &quot;meta-llama/Meta-Llama-3-8B-Instruct&quot; --output_file &quot;results/gsm_Qwen2_llama3.jsonl&quot; --per_device_batch_size 4 --max_new_tokens 512" />
+    <option name="SHOW_COMMAND_LINE" value="false" />
+    <option name="EMULATE_TERMINAL" value="false" />
+    <option name="MODULE_MODE" value="false" />
+    <option name="REDIRECT_INPUT" value="false" />
+    <option name="INPUT_FILE" value="" />
+    <method v="2" />
+  </configuration>
+</component>
