@@ -124,7 +124,15 @@ def update_vocab(v, vu, tokenizer, logits, model_name):
     v_new=vocab_normalize(v)
     data=[]
     for idx,v in enumerate(vu):
-        data.append([v_new[idx][token][0].cpu().float().item() for token in v])
+        row = []
+        for token in v:
+            val = v_new[idx][token][0]
+            # 处理可能是 tensor 或 float 的情况
+            if isinstance(val, torch.Tensor):
+                row.append(val.cpu().float().item())
+            else:
+                row.append(float(val))
+        data.append(row)
     return v_new,data
 def vocab_normalize(v):
     v_new = []
@@ -259,30 +267,49 @@ def pad_and_mask_list(list_name,pad_id):
             m[:]=new_mask
     return list_name, mask
 
-def get_weight(data,workers_num,questions_num,original_weight):
-    if data.shape[0]!=workers_num or data.shape[1]!=questions_num:
+def get_weight(data, workers_num, questions_num, original_weight):
+    if data.shape[0] != workers_num or data.shape[1] != questions_num:
         raise ValueError("The size of data and workers_num and questions_num must be equal")
-    alpha=0.05
-    max_ite=10000
-    ite=0
-    eb_change=np.inf
-    beta=np.array(original_weight)
-    e=np.sum(beta[:,np.newaxis,np.newaxis]*data,axis=0)/np.sum(beta,axis=0)
-    chi2_beta=chi2.ppf(1-alpha/2,df=questions_num)
-    while ite<=max_ite and eb_change>1e-7:
-        diff_embedding=np.sum(np.sum(np.square(data-e),axis=2),axis=1)
-        #diff_embedding=np.sum(np.square(np.sum(data-e,axis=2)),axis=1)
-        beta=1/diff_embedding
-        # beta=normalize(beta)
-        beta=sigmoid(beta)
-        beta=np.nan_to_num(beta,nan=0.0,posinf=1)
-        e_new=np.sum(beta[:,np.newaxis,np.newaxis]*data,axis=0)/np.sum(beta)
-        eb_change=np.sum(np.square(e_new-e))
-        e=e_new
-        ite+=1
 
-    weight=beta.tolist()
-    return weight
+    max_ite = 10000
+    ite = 0
+    eb_change = np.inf
+
+    beta = np.array(original_weight, dtype=float)
+    e = np.sum(beta[:, None, None] * data, axis=0) / (np.sum(beta) + 1e-12)
+
+    def sigmoid(x):
+        # 稳定版 sigmoid
+        # 对正负分开，避免溢出
+        out = np.empty_like(x, dtype=float)
+        pos = x >= 0
+        neg = ~pos
+        out[pos] = 1.0 / (1.0 + np.exp(-x[pos]))
+        expx = np.exp(x[neg])
+        out[neg] = expx / (1.0 + expx)
+        return out
+
+    while ite <= max_ite and eb_change > 1e-7:
+        diff_embedding = np.sum((data - e) ** 2, axis=(1, 2))
+
+        # D) Sigmoid(-lambda * distance)
+        med = np.median(diff_embedding) + 1e-12
+        lam = 1.0 / med
+        raw = -lam * diff_embedding
+        beta = sigmoid(raw)
+        beta = np.nan_to_num(beta, nan=0.0, posinf=1.0, neginf=0.0)
+
+        # 归一化
+        s = beta.sum()
+        if s > 0:
+            beta = beta / s
+
+        e_new = np.sum(beta[:, None, None] * data, axis=0) / (np.sum(beta) + 1e-12)
+        eb_change = np.sum((e_new - e) ** 2)
+        e = e_new
+        ite += 1
+
+    return beta.tolist()
 #
 # def softmax(x, axis=None):
 #     x_max = np.max(x, axis=axis, keepdims=True)
