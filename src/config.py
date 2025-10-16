@@ -33,6 +33,9 @@ class ModelConfig:
     # 输出配置
     output_file: Optional[str] = None
     save_intermediate: bool = False
+    
+    # 调试配置
+    debug_weight: bool = True  # 是否保存权重计算的调试信息
 
 
 def get_default_config() -> ModelConfig:

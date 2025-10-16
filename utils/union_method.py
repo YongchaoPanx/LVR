@@ -15,7 +15,7 @@ def pad_to_ndarray(data, pad_value=0):
     ]
     return np.array(padded)
 
-def ensemble_decoding(generate_v_queue:queue.Queue,ensemble_dict,weight):
+def ensemble_decoding(generate_v_queue:queue.Queue,ensemble_dict,weight,debug_weight=False):
     model_names=[]
     v_list=[]
     logits=[]
@@ -35,7 +35,7 @@ def ensemble_decoding(generate_v_queue:queue.Queue,ensemble_dict,weight):
         datas.append(data)
     df = pd.DataFrame(datas)
     datas=pad_to_ndarray(datas)
-    weight=get_weight(datas,len(model_names),len(vu),weight)
+    weight=get_weight(datas,len(model_names),len(vu),weight,debug=debug_weight)
     next_tokens,v_avg,next_token_ids=average_and_sample_all(v_updates,weight)
     eos=torch.tensor([t=="<eos>" for t in next_tokens])
     for model_name,token_ids in zip(model_names,next_token_ids):
@@ -267,37 +267,51 @@ def pad_and_mask_list(list_name,pad_id):
             m[:]=new_mask
     return list_name, mask
 
-def get_weight(data, workers_num, questions_num, original_weight):
+def get_weight(data, workers_num, questions_num, original_weight, debug=False):
     if data.shape[0] != workers_num or data.shape[1] != questions_num:
         raise ValueError("The size of data and workers_num and questions_num must be equal")
 
-    max_ite = 10000
+    max_ite = 1000  # 降低最大迭代次数，避免卡太久
     ite = 0
     eb_change = np.inf
 
     beta = np.array(original_weight, dtype=float)
     e = np.sum(beta[:, None, None] * data, axis=0) / (np.sum(beta) + 1e-12)
 
-    def sigmoid(x):
-        # 稳定版 sigmoid
-        # 对正负分开，避免溢出
-        out = np.empty_like(x, dtype=float)
-        pos = x >= 0
-        neg = ~pos
-        out[pos] = 1.0 / (1.0 + np.exp(-x[pos]))
-        expx = np.exp(x[neg])
-        out[neg] = expx / (1.0 + expx)
-        return out
+    # 调试日志
+    debug_log = []
+    if debug:
+        debug_log.append({
+            'iteration': 0,
+            'beta': beta.tolist(),
+            'beta_sum': float(beta.sum()),
+            'eb_change': float(eb_change),
+            'e_mean': float(e.mean()),
+            'e_std': float(e.std())
+        })
 
-    while ite <= max_ite and eb_change > 1e-7:
-        diff_embedding = np.sum((data - e) ** 2, axis=(1, 2))
+    mask = (np.abs(data) > 1e-9)
+    while ite < max_ite and eb_change > 1e-7:
+        
+        valid = mask & (mask.sum(axis=0, keepdims=True) == mask.shape[0]) 
+        res = (data - e)**2
+        res = np.where(valid, res, 0.0)
+        diff_embedding = res.sum(axis=(1,2))
 
-        # D) Sigmoid(-lambda * distance)
+        # —— 温度：降温 + 上限
         med = np.median(diff_embedding) + 1e-12
-        lam = 1.0 / med
-        raw = -lam * diff_embedding
-        beta = sigmoid(raw)
-        beta = np.nan_to_num(beta, nan=0.0, posinf=1.0, neginf=0.0)
+        lam = 0.5 / med                # 降到原来的一半
+        lam = min(lam, 5.0)            # 上限，避免过冷
+
+        # —— softmax(-lam*dist)
+        scores = -lam * diff_embedding
+        scores -= scores.max()
+        beta = np.exp(scores)
+        beta /= beta.sum() + 1e-12
+
+        # —— 平滑先验，防塌缩
+        eps = 0.1
+        beta = (1 - eps) * beta + eps * (1.0 / workers_num)
 
         # 归一化
         s = beta.sum()
@@ -308,6 +322,50 @@ def get_weight(data, workers_num, questions_num, original_weight):
         eb_change = np.sum((e_new - e) ** 2)
         e = e_new
         ite += 1
+        
+        # 打印进度（每100次）
+        if debug and ite % 100 == 0:
+            print(f"  迭代 {ite}: eb_change={eb_change:.6e}, beta={beta}")
+
+        # 记录调试信息
+        if debug:
+            debug_log.append({
+                'iteration': ite,
+                'diff_embedding': diff_embedding.tolist(),
+                'diff_median': float(med),
+                'lambda': float(lam),
+                'raw_scores': scores.tolist(),
+                'beta': beta.tolist(),
+                'beta_sum': float(beta.sum()),
+                'eb_change': float(eb_change),
+                'e_mean': float(e.mean()),
+                'e_std': float(e.std())
+            })
+
+    # 保存调试日志
+    if debug and debug_log:
+        import json
+        import time
+        timestamp = time.strftime("%Y%m%d_%H%M%S")
+        debug_file = f"debug_weight_{timestamp}.json"
+        
+        converged = bool(eb_change <= 1e-7)
+        print(f"权重计算完成: 迭代={ite}, eb_change={eb_change:.6e}, 收敛={'是' if converged else '否（达到最大迭代次数）'}")
+        
+        with open(debug_file, 'w', encoding='utf-8') as f:
+            json.dump({
+                'workers_num': workers_num,
+                'questions_num': questions_num,
+                'data_shape': list(data.shape),
+                'data': data.tolist(),
+                'original_weight': original_weight,
+                'final_weight': beta.tolist(),
+                'total_iterations': int(ite),
+                'converged': converged,
+                'final_eb_change': float(eb_change),
+                'iterations': debug_log
+            }, f, indent=2, ensure_ascii=False)
+        print(f"调试日志已保存到: {debug_file}")
 
     return beta.tolist()
 #

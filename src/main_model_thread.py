@@ -28,7 +28,7 @@ class Main_model_thread(BaseModelThread):
         """执行集成解码"""
         n_models = self.generation_barrier.parties
         weight = [1.0 / n_models] * n_models
-        return ensemble_decoding(self.generate_queue, self.ensemble_dict, weight)
+        return ensemble_decoding(self.generate_queue, self.ensemble_dict, weight, debug_weight=self.config.debug_weight)
     
     def _post_process_batch(self, generate_ids, questions, answers):
         """批次后处理"""
