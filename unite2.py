@@ -14,6 +14,7 @@ import os
 from utils.ans_process import *
 from utils.collate_fun import *
 from utils.extract_response import *
+from utils.weight_updater import EntropicKLWeightUpdaterNP, PlainKLWeightUpdaterNP, dict_to_numpy_array
 
 from accelerate import Accelerator
 from torch.utils.data import DataLoader
@@ -148,25 +149,52 @@ def drop_token(v1,v2,t):
     return v1_new,v2_new
 
 
-def average_and_sample(v1, v2, lamda, tokenizer):
-    next_token, v_avg, next_token_id1,next_token_id2 = [], [], [], []
-    for element_v1, element_v2 in zip(v1,v2):
+def average_and_sample(v1, v2, lamda, tokenizer, weight_updater=None):
+    """
+    融合两个模型的概率分布并采样
+    
+    Args:
+        v1, v2: List[Dict[str, List[float, List[int]]]]，两个模型的概率分布
+        lamda: 固定权重（如果 weight_updater 为 None 时使用）
+        tokenizer: tokenizer
+        weight_updater: 动态权重更新器（可选）
+    
+    Returns:
+        next_token, v_avg, next_token_id1, next_token_id2
+    """
+    # 如果使用动态权重更新器
+    if weight_updater is not None:
+        # 转换为 NumPy 数组
+        p, vocab_union = dict_to_numpy_array([v1, v2])
+        
+        # 更新权重
+        alpha = weight_updater.update(p)
+        
+        # 使用动态权重融合
+        alpha1, alpha2 = alpha[0], alpha[1]
+    else:
+        # 使用固定权重
+        alpha1, alpha2 = lamda, (1 - lamda)
+    
+    next_token, v_avg, next_token_id1, next_token_id2 = [], [], [], []
+    for element_v1, element_v2 in zip(v1, v2):
         assert len(element_v1) == len(element_v2)
         v_av = {}
-        flag=False
+        flag = False
         for token1 in element_v1:
-            if token1=="<eos>":
-                flag=True
-            v_av[token1] = lamda * element_v1[token1][0] + (1-lamda) * element_v2[token1][0]
+            if token1 == "<eos>":
+                flag = True
+            v_av[token1] = alpha1 * element_v1[token1][0] + alpha2 * element_v2[token1][0]
 
         v_avg.append(v_av)
         if flag:
             top3_keys = sorted(v_av, key=v_av.get, reverse=True)[:3]
-            if "<eos>"in top3_keys:
-                sample_token="<eos>"
-            else:sample_token=top3_keys[0]
+            if "<eos>" in top3_keys:
+                sample_token = "<eos>"
+            else:
+                sample_token = top3_keys[0]
         else:
-            sample_token=max(v_av,key=v_av.get)
+            sample_token = max(v_av, key=v_av.get)
         next_token.append(sample_token)
         next_token_id1.append(element_v1[sample_token][1])
         next_token_id2.append(element_v2[sample_token][1])
@@ -202,6 +230,25 @@ def ensemble_decoding(test):
     }
     pad1=tokenizer1.pad_token_id
     pad2=tokenizer2.pad_token_id
+    
+    # 初始化权重更新器（如果启用）
+    weight_updater = None
+    if args.use_dynamic_weights:
+        if args.weight_updater_type == "entropic":
+            weight_updater = EntropicKLWeightUpdaterNP(
+                tau=args.weight_tau, 
+                rho=args.weight_rho, 
+                num_models=2
+            )
+            print(f"使用 EntropicKLWeightUpdaterNP (tau={args.weight_tau}, rho={args.weight_rho})")
+        else:
+            weight_updater = PlainKLWeightUpdaterNP(
+                lr=args.weight_lr, 
+                num_models=2
+            )
+            print(f"使用 PlainKLWeightUpdaterNP (lr={args.weight_lr})")
+    else:
+        print("使用固定权重融合 (lambda=0.5)")
     for questions, answers in iter_item:
         output_ans = []
 
@@ -253,7 +300,9 @@ def ensemble_decoding(test):
 
                 v1_new, v2_new = v1_update, v2_update
 
-                next_tokens, v_avg, next_token_id1, next_token_id2 = average_and_sample(v1_new,v2_new,0.5, tokenizer1)
+                next_tokens, v_avg, next_token_id1, next_token_id2 = average_and_sample(
+                    v1_new, v2_new, 0.5, tokenizer1, weight_updater=weight_updater
+                )
 
                 next_token_id1,new_mask1=pad_and_mask_list(next_token_id1,pad1)
                 next_token_id2,new_mask2=pad_and_mask_list(next_token_id2,pad2)
@@ -338,6 +387,11 @@ if __name__ == "__main__":
                            default="Your output file path")
     arg_parse.add_argument("--per_device_batch_size", type=int, default=1)
     arg_parse.add_argument("--max_new_tokens", type=int, default=10) #different datasets has different max_token_tokens. For ARC: 1; GSM: 512; PIQA:1; NQ:10; TriviaQA:10
+    arg_parse.add_argument("--use_dynamic_weights", action="store_true", help="使用动态权重更新（基于KL散度）")
+    arg_parse.add_argument("--weight_updater_type", type=str, default="entropic", choices=["entropic", "plain"], help="权重更新器类型")
+    arg_parse.add_argument("--weight_tau", type=float, default=0.5, help="Entropic更新器的温度参数")
+    arg_parse.add_argument("--weight_rho", type=float, default=0.1, help="Entropic更新器的EMA步长")
+    arg_parse.add_argument("--weight_lr", type=float, default=0.1, help="Plain更新器的学习率")
 
     args = arg_parse.parse_args()
 
@@ -345,8 +399,17 @@ if __name__ == "__main__":
     accelerator = Accelerator()
 
     # load device, prompt
-    device1 = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
-    device2 = torch.device("cuda:1" if torch.cuda.is_available() else "cpu")
+    # 自动分配 GPU：使用 device_map="auto" 让模型自动在所有可见 GPU 上分配
+    # 通过 CUDA_VISIBLE_DEVICES 环境变量控制可见的 GPU
+    if torch.cuda.is_available():
+        num_gpus = torch.cuda.device_count()
+        print(f"检测到 {num_gpus} 个 GPU，将使用 device_map='auto' 自动分配")
+        device_map1 = "auto"
+        device_map2 = "auto"
+    else:
+        device_map1 = None
+        device_map2 = None
+        print("使用 CPU")
 
     prompt_complex = open(args.prompts, "r", encoding="utf-8").read() if args.prompts!="" else ""
 
@@ -356,13 +419,30 @@ if __name__ == "__main__":
     model1 = AutoModelForCausalLM.from_pretrained(model_path1,
                                                   attn_implementation="eager",
                                        #attn_implementation="flash_attention_2",
-                                       torch_dtype=torch.bfloat16).to(device1).eval()
+                                       torch_dtype=torch.bfloat16,
+                                       device_map=device_map1).eval()
 
 
     model2 = AutoModelForCausalLM.from_pretrained(model_path2,
                                        #attn_implementation="flash_attention_2",
                                                   attn_implementation="eager",
-                                       torch_dtype=torch.bfloat16).to(device2).eval()
+                                       torch_dtype=torch.bfloat16,
+                                       device_map=device_map2).eval()
+
+    # 获取模型实际所在的设备
+    if hasattr(model1, 'hf_device_map') and model1.hf_device_map:
+        # 如果使用 device_map，获取主要设备
+        device1 = list(model1.hf_device_map.values())[0]
+    else:
+        device1 = next(model1.parameters()).device
+    
+    if hasattr(model2, 'hf_device_map') and model2.hf_device_map:
+        device2 = list(model2.hf_device_map.values())[0]
+    else:
+        device2 = next(model2.parameters()).device
+    
+    print(f"模型1实际设备: {device1}")
+    print(f"模型2实际设备: {device2}")
 
     tokenizer1, tokenizer2 = AutoTokenizer.from_pretrained(model_path1), AutoTokenizer.from_pretrained(model_path2)
     tokenizer1.pad_token = tokenizer1.eos_token

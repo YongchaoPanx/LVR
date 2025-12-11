@@ -1,6 +1,6 @@
 {
     // Use IntelliSense to learn about possible attributes.
-    // Hover to view descriptions of existing attributes.
+    // Hover to view descriptions of possible attributes.
     // For more information, visit: https://go.microsoft.com/fwlink/?linkid=830387
     "version": "0.2.0",
     "configurations": [
@@ -13,6 +13,7 @@
             "cwd": "${workspaceFolder}",
             "console": "integratedTerminal",
             "justMyCode": true,
+            
             "env": {
               "CUDA_VISIBLE_DEVICES": "0",
               "PYTHONPATH": "${workspaceFolder}"
@@ -31,6 +32,29 @@
               "--per_device_batch_size", "32",
               "--max_new_tokens", "1",
             ]
-          }
+        },
+        {
+            "name": "LVR Test - GSM8K (Debug)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/LVR/test_gsm8k_lvr.py",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "justMyCode": false,
+            "env": {
+                "CUDA_VISIBLE_DEVICES": "0",
+                "PYTHONPATH": "${workspaceFolder}"
+            },
+            "args": [
+                "--model1_path", "Qwen/Qwen2.5-3B-Instruct",
+                "--model2_path", "tiiuae/falcon-7b-instruct",
+                "--max_samples", "1",
+                "--batch_size", "1",
+                "--max_new_tokens", "512",
+                "--top_k", "50",
+                "--dtype", "float16",
+                "--device", "cuda"
+            ]
+        }
     ]
 }

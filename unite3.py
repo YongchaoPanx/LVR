@@ -397,29 +397,60 @@ if __name__ == "__main__":
 
 
     accelerator = Accelerator()
-    device1 = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
-    device2 = torch.device("cuda:1" if torch.cuda.is_available() else "cpu")
-    device3 = torch.device("cuda:2" if torch.cuda.is_available() else "cpu")
+
+    # 自动分配 GPU：使用 device_map="auto" 让模型自动在所有可见 GPU 上分配
+    # 通过 CUDA_VISIBLE_DEVICES 环境变量控制可见的 GPU
+    if torch.cuda.is_available():
+        num_gpus = torch.cuda.device_count()
+        print(f"检测到 {num_gpus} 个 GPU，将使用 device_map='auto' 自动分配")
+        device_map1 = "auto"
+        device_map2 = "auto"
+        device_map3 = "auto"
+    else:
+        device_map1 = None
+        device_map2 = None
+        device_map3 = None
+        print("使用 CPU")
 
     model_path1, model_path2, model_path3 = args.model_path1, args.model_path2, args.model_path3
 
     model1 = AutoModelForCausalLM.from_pretrained(
         model_path1,
-        device_map=device1,
+        device_map=device_map1,
         attn_implementation="flash_attention_2",
         torch_dtype=torch.float16,
         trust_remote_code=True,
     ).eval()
 
 
-    model2 = AutoModelForCausalLM.from_pretrained(model_path2, output_attentions=True, device_map=device2,
+    model2 = AutoModelForCausalLM.from_pretrained(model_path2, output_attentions=True, device_map=device_map2,
                                        attn_implementation="flash_attention_2",
                                        torch_dtype=torch.float16).eval()
 
-    model3 = AutoModelForCausalLM.from_pretrained(model_path3, output_attentions=True, device_map=device3,
-                                       attn_implementation="flash_attention_2",
+    model3 = AutoModelForCausalLM.from_pretrained(model_path3, output_attentions=True, device_map=device_map3,
+                                       attn_implementation="eager",  # Qwen2 使用 eager 避免 flash_attention_2 的 bug
                                        torch_dtype=torch.float16
                                                   ).eval()
+    
+    # 获取模型实际所在的设备
+    if hasattr(model1, 'hf_device_map') and model1.hf_device_map:
+        device1 = list(model1.hf_device_map.values())[0]
+    else:
+        device1 = next(model1.parameters()).device
+    
+    if hasattr(model2, 'hf_device_map') and model2.hf_device_map:
+        device2 = list(model2.hf_device_map.values())[0]
+    else:
+        device2 = next(model2.parameters()).device
+    
+    if hasattr(model3, 'hf_device_map') and model3.hf_device_map:
+        device3 = list(model3.hf_device_map.values())[0]
+    else:
+        device3 = next(model3.parameters()).device
+    
+    print(f"模型1实际设备: {device1}")
+    print(f"模型2实际设备: {device2}")
+    print(f"模型3实际设备: {device3}")
 
 
     tokenizer1 = AutoTokenizer.from_pretrained(model_path1)
